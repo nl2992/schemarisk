@@ -1,0 +1,8 @@
+key,title,url,pdf_url,status,sha256_16
+structurebench,StructureBench,https://ijcai.org/proceedings/2026/267,https://www.ijcai.org/proceedings/2026/0267.pdf,FULLTEXT_DOWNLOADED,ad3d6e87d302e7bf
+extractbench,ExtractBench,https://arxiv.org/abs/2602.12247,https://arxiv.org/pdf/2602.12247,FULLTEXT_DOWNLOADED,c481ae442d61c1b7
+docs_1114,"What 1,114 Documents Reveal About Schema-Driven Extraction",https://aclanthology.org/2026.emnlp-industry.56/,https://aclanthology.org/2026.emnlp-industry.56.pdf,FULLTEXT_DOWNLOADED,998868e0b8cc47f8
+validity_fidelity_gap,The Validity-Fidelity Gap,https://aclanthology.org/2026.findings-aacl.107/,https://aclanthology.org/2026.findings-aacl.107.pdf,FULLTEXT_DOWNLOADED,f5b3bbd4edbe4d42
+crc_certify_llm,When Can Conformal Risk Control Certify LLM Outputs?,https://arxiv.org/abs/2606.29054,https://arxiv.org/pdf/2606.29054,FULLTEXT_DOWNLOADED,25bbb89ea3c53d15
+conformal_risk_control,Conformal Risk Control,https://arxiv.org/abs/2208.02814,https://arxiv.org/pdf/2208.02814,FULLTEXT_DOWNLOADED,32c3b9689cb69dbe
+learn_then_test,Learn then Test,https://arxiv.org/abs/2110.01052,https://arxiv.org/pdf/2110.01052,FULLTEXT_DOWNLOADED,a43d0f089add075e

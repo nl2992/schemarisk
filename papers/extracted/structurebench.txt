@@ -1,0 +1,995 @@
+StructureBench: A Unified Benchmark Suite for Multi-Scenario Structured
+Generation Tasks with On-Device Models
+Xiaokun Xiong1 , Zhengjie Xu1 , Junyi Chen2 , Shihao Bai3 , Ruihao Gong1∗ and Xianglong Liu1
+1Beihang University
+2Shanghai Jiao Tong University
+3SenseTime Research
+{22373167, witt2537, gongruihao, xlliu}@buaa.edu.cn, junyi.chen@sjtu.edu.cn,
+baishihao@sensetime.com
+Abstract
+Structured output generation is increasingly critical
+for real-world AI systems, particularly in on-device
+settings where small language models (0.5B–8B
+parameters) must produce machine-executable out-
+puts under strict latency and privacy constraints.
+Although constrained decoding provides formal
+guarantees of structural validity without retrain-
+ing, its effectiveness across different tasks, models,
+and constraint formalisms remains insufficiently
+understood. We introduce StructureBench, a
+comprehensive benchmark for structured genera-
+tion on edge devices, covering JSON and tool-call
+generation, code synthesis, mathematics, science,
+and domain-specific languages, and evaluating
+over 11 on-device language and vision–language
+models spanning 0.5B–8B parameters. Struc-
+tureBench systematically compares prompt-based
+generation with three widely used constrained de-
+coding frameworks—Outlines, XGrammar, and
+Guidance—and adopts decoupled metrics to sepa-
+rately assess structural validity and semantic cor-
+rectness. Our experiments show that constrained
+decoding consistently enforces syntactic validity,
+but does not reliably improve semantic accuracy
+and may even degrade performance for smaller
+models or complex grammars. These findings re-
+veal clear task- and model-dependent boundaries
+for effective constrained decoding and highlight the
+need for scenario-aware adaptation in on-device
+structured generation. We release StructureBench
+at https://github.com/Str-Ben/StructureBench.
+1 Introduction
+Recent advances in large language models (LLMs) have en-
+abled impressive natural language capabilities, yet real-world
+applications increasingly require structured outputs such as
+JSON, SQL, or tool-call specifications that [Cai et al., 2023;
+Li et al., 2024; Zhuo et al., 2024; Chen et al., 2025c] are both
+syntactically valid and machine-executable. This shift toward
+∗Corresponding author.
+structured generation is especially critical in on-device set-
+tings. On-device models are typically small (0.5B–8B param-
+eters) and exhibit weaker instruction-following abilities than
+their cloud-based counterparts, making them prone to format
+violations without explicit guidance. At the same time, domi-
+nant edge use cases—like information extraction, API invoca-
+tion, and local task automation—naturally demand structured
+responses. In privacy-sensitive or offline scenarios where
+cloud fallback is unavailable, correctness must be guaranteed
+locally on the first attempt, turning structured generation from
+a desirable feature into a functional necessity.
+To fulfill this requirement, the research community has
+converged on two practical, training-free strategies: prompt
+engineering and constrained decoding. The latter—enforcing
+grammatical rules during token-by-token generation with-
+out modifying model parameters—has become particularly
+appealing for on-device use due to its zero-training cost,
+strong correctness guarantees, and compatibility with quan-
+tized models. Frameworks like Outlines [Willard and Louf,
+2023], XGrammar [Dong et al., 2024], and Guidance [Guid-
+ance AI, 2023] now offer robust support for grammar-guided
+generation across diverse formats.
+Despite increasing interest in structured generation, exist-
+ing benchmarks exhibit three fundamental limitations. First,
+they are narrowly scoped to single formats—for example,
+JSONSchemaBench [Geng et al., 2025] focuses exclusively
+on JSON validity—largely ignoring other structured out-
+puts such as code, DSLs, or tool-calling protocols. Sec-
+ond, they emphasize decoder efficiency metrics (e.g., la-
+tency or memory overhead) rather than task-level effective-
+ness, offering limited insight into whether constrained de-
+coding improves semantic correctness beyond enforcing syn-
+tax. Third, and most critically, evaluations are almost exclu-
+sively conducted on large cloud-scale models, overlooking
+the resource-constrained on-device setting where constrained
+decoding is often most necessary due to limited instruction-
+following capacity.
+As a result, three key questions remain unresolved: (i)
+how different constrained decoding frameworks compare in
+terms of syntactic reliability and semantic quality on edge
+devices; (ii) how constrained decoding interacts with diverse
+on-device model characteristics, including scale (0.5B–8B),
+architecture, and modality; and (iii) whether constrained de-
+coding generalizes robustly across heterogeneous structured
+Proceedings of the Thirty-Fifth International Joint Conference on Artiﬁcial Intelligence (IJCAI-26)
+2400
+tasks, rather than isolated single-format scenarios.
+To address these gaps, we introduce StructureBench, a
+comprehensive benchmark tailored for structured generation
+in on-device settings. StructureBench jointly spans three
+practical axes: diverse structured scenarios, broad on-device
+model coverage, and systematic comparison of constrained
+decoding tools. It covers representative tasks including JSON
+and tool-call generation, code completion, mathematical rea-
+soning, scientific outputs, and DSL synthesis, and evalu-
+ates over ten state-of-the-art on-device models across scales,
+architectures, and modalities. Moreover, StructureBench
+integrates three widely used constrained decoding frame-
+works—Outlines, XGrammar, and Guidance—together with
+prompt-based baselines, enabling fine-grained analysis of
+both structural validity and task correctness. Our results show
+that while constrained decoding consistently guarantees syn-
+tactic validity, it does not necessarily improve semantic accu-
+racy; smaller models may degenerate under complex gram-
+mars, whereas for well-defined tasks such as tool calling or
+schema-constrained JSON generation, constrained decoding
+already enables reliable on-device deployment.
+The main contributions of this work are:
+• StructureBench: A scalable, extensible benchmark that
+supports plug-and-play integration of new models, tasks,
+and constrained decoding backends, enabling holis-
+tic evaluation of structured generation in resource-
+constrained environments.
+• Decoupled evaluation metrics: We propose novel met-
+rics that separately quantify (a) syntactic compliance,
+(b) semantic accuracy under constraints, and (c) the
+marginal gain in semantic correctness attributable to
+constrained decoding within the space of valid outputs.
+• Grammar analysis and refinement: We correlate task dif-
+ficulty with formal grammar and propose methods for
+refining grammar constraints by investigating the pecu-
+liar phenomena induced by constrained decoding.
+• Practical deployment guidelines: Based on extensive
+empirical results, we map application scenarios to effec-
+tive model–decoder combinations, offering actionable
+recommendations for developers targeting on-device
+structured generation.
+2 Related Work
+2.1 On-device LLM
+Recent work on on-device large language models has focused
+on compact architectures with fewer than 8B parameters, en-
+abling efficient, real-time, and privacy-preserving inference
+on edge devices. Representative examples include Qwen3
+family [Yang et al., 2025], which offers open-weight models
+from 0.6B to 8B parameters with strong multilingual capa-
+bilities and optimized deployability, as well as lightweight
+series such as Google’s Gemma [Team, 2025a], Huawei’s
+openPangu [Ascend-Tribe, 2025; Chen et al., 2025a] and
+Microsoft’s Phi-3 Mini [Abdin et al., 2024], which demon-
+strate that careful scaling and optimization can support local
+conversational, summarization, and translation tasks. Open-
+source models such as TinyLlama [Zhang et al., 2024] and
+StableLM-Zephyr [Tow et al., 2024] further expand this
+ecosystem. In parallel, MiniCPM4 [Team, 2025b] advances
+on-device efficiency through architectural and training opti-
+mizations, providing 0.5B and 8B variants with improved in-
+ference speed and long-context capability. These efforts re-
+flect a maturing landscape in which compact LLMs are in-
+creasingly practical for diverse edge AI applications despite
+inherent capacity limitations.
+2.2 Structured Generation
+Structured output generation has become a central research
+direction in the LLM era, aiming to produce outputs that
+are both semantically correct and strictly compliant with
+predefined formats required by downstream systems, such
+as schema-constrained JSON, regex-validated strings, or
+grammar-based SQL queries [Chen et al., 2025b]. A widely
+adopted solution is constrained decoding, which enforces
+structural correctness by dynamically restricting each decod-
+ing step to legal next tokens derived from the target specifi-
+cation and the partial output [Hu et al., 2019; Scholak et al.,
+2021]. By masking invalid tokens and sampling only from
+valid candidates, constrained decoding provides formal guar-
+antees of structural validity beyond prompt-based guidance.
+This paradigm is supported by several open-source frame-
+works, including Guidance, XGrammar [Dong et al., 2024],
+and Outlines [Willard and Louf, 2023], which collectively en-
+able reliable format-valid generation across diverse structured
+tasks.
+2.3 Structured Generation Benchmarks
+Several benchmarks have been proposed to evaluate LLMs’
+structured generation capabilities, yet they leave important
+gaps unaddressed. JSONSchemaBench [Geng et al., 2025]
+focuses on constrained decoding for JSON generation us-
+ing large-scale real-world schemas, but is limited to a sin-
+gle output format and primarily emphasizes constraint com-
+pliance and efficiency. Other benchmarks examine struc-
+tured generation without decoding-time constraints, such as
+BenchCLAMP for CFG-based parsing [Roy et al., 2023],
+Struc-Bench for tabular and complex structured data [Tang
+et al., 2024], and Struct-Bench for synthetic structured data
+under differential privacy [Wang et al., 2025]. However,
+these benchmarks are typically restricted to specific task
+types, do not systematically compare constrained decod-
+ing against prompt-based generation, and are evaluated al-
+most exclusively on large cloud-scale models. As a re-
+sult, the effectiveness and limitations of structured generation
+methods—particularly constrained decoding—remain under-
+explored in realistic on-device settings across diverse struc-
+tured tasks.
+3 StructureBench Details
+3.1 Models
+StructureBench evaluates a total of 11 on-device models de-
+veloped by five institutions, covering a wide range of archi-
+tectures and parameter scales from 0.5B to 8B. The eval-
+uated models include general-purpose large language mod-
+els (LLMs), vision–language models (VLMs), as well as
+Proceedings of the Thirty-Fifth International Joint Conference on Artiﬁcial Intelligence (IJCAI-26)
+2401
+["create" "an" "amr" "graph"]Prompt
+Large Language Models
+Output 
+Logits
+Valid
+Prob.
+gMasked Logits.
+go
+LLM Generation Phase
+Sampling Phase
+...
+Prob.
+Result
+root  ::=graph
+graph ::= node
+node ::= "(" var "/" 
+concept role_block* 
+")"
+role_block ::= ":" 
+role_name child
+…
+Grammar
+History 
+Output
+1
+23
+4
+State-Transition 
+Grammar Module
+...
+...
+Apply Token-level Mask
+...
+Apply 
+Softmax(·)
+Figure 1: The mechanism of constrained decoding.
+Model Family Modality/Task Specific Models Sizes
+MiniCPM Multi-modal MiniCPM-o-2.6, MiniCPM-V-2.6 2.8B, 8B
+Language MiniCPM4-0.5B 0.5B
+Qwen
+Multi-modal Qwen3-VL-2B-Instruct, Qwen3-
+VL-8B-Instruct
+2B, 8B
+Language Qwen3-0.6B, Qwen3-8B 0.6B, 8B
+Code Qwen2.5-Coder-0.5B-Instruct 0.5B
+Llama Language Llama-3.2-1B-Instruct 1B
+Pangu Language openPangu-Embedded-1B 1B
+DeepSeek Code Deepseek-Coder-1.3B-Instruct 1.3B
+Table 1: On-device models included in the benchmark.
+code-oriented models specifically designed for programmatic
+tasks. This diverse selection enables a comprehensive as-
+sessment of model capabilities under realistic on-device con-
+straints. Detailed model configurations and characteristics are
+summarized in Table 1.
+3.2 Datasets
+To comprehensively evaluate on-device models for structured
+generation, StructureBench spans six representative applica-
+tion domains, ranging from general-purpose data formats to
+specialized formal languages. The benchmark comprises 13
+structured datasets with both text and vision–language inputs,
+and requires outputs in diverse structured forms, including
+JSON, Python, SQL, LATEX, SMILES, PDDL, PENMAN, and
+mathematical formulas. Structural validity is enforced via
+JSON Schema, EBNF grammars, or regular expressions. An
+overview of all datasets is provided in Table 2.
+Tool Calling. This domain evaluates function invoca-
+tion and API interaction via schema-constrained JSON gen-
+eration, including Berkeley Function Calling Leaderboard
+(BFCL) [Patil et al., 2025] and hermes-function-calling-v1
+(Hermes-FC) [interstellarninja and Teknium, 2025].
+Domain Dataset Text Image Output Constraint
+Tool Call BFCL ✓ × JSON JSON Hermes-FC ✓ × JSON JSON
+Info. Extract JSONSchemaBench ✓ × JSON JSON Cheque ✓ ✓ JSON JSON
+Math Ape210k ✓ × Formula Regex LaTeX-OCR ✓ ✓ LATEX EBNF
+Code HumanEval ✓ × Python EBNF Text2SQL ✓ × SQL EBNF
+Science SMILES ✓ × SMILES EBNF
+DSL AMR-3 ✓ × PENMAN EBNF Planetarium ✓ × PDDL EBNF
+Table 2: Datasets included in StructureBench.
+Information Extraction. Information extraction assesses
+mapping from unstructured inputs to structured outputs. This
+domain includes JSONSchemaBench (JSBench) [Geng et al.,
+2025] and Cheque [Singh, 2023], the latter incorporating im-
+age inputs for vision–language evaluation.
+Code Generation. Code generation requires strict syn-
+tactic and semantic correctness, and includes HumanEval
+(Python) [Chen et al., 2021] and Text2SQL (SQL) [Meyer et
+al., 2024], both evaluated under formal grammar constraints.
+Mathematics. Mathematical reasoning under symbolic con-
+straints is evaluated using Calc-ape210k (Ape210k) [Kadlˇc´ık
+et al., 2023], and LaTeX-OCR [linxy, 2018], with LaTeX-
+OCR additionally targeting vision–language models.
+Science. This domain focuses on specialized symbolic gen-
+eration, with smiles-eval (SMILES) [Weininger, 1988] evalu-
+ating grammatical validity of chemical representations.
+Domain-Specific Languages. DSL tasks test gener-
+ation in rarely seen formal languages, including AMR-
+3 (PENMAN) [Banarescu et al., 2013] and Planetarium
+(PDDL) [Zuo et al., 2024], and are particularly suited for
+studying the effectiveness of constrained decoding in unfa-
+miliar formal systems.
+3.3 Structured Generation Methods under
+Evaluation
+StructureBench compares two representative classes of struc-
+tured generation approaches: prompt-based generation,
+which relies solely on model capabilities, and constrained de-
+coding, which enforces structural correctness during genera-
+tion. This design enables a systematic assessment of how
+explicit constraints interact with on-device model capacity
+across diverse structured tasks.
+Prompt-based Generation. Prompt-based structured gener-
+ation serves as the baseline approach in our benchmark. For
+each task, we construct prompt templates that specify the ap-
+plication scenario, input modality, and required output for-
+mat, optionally including formatting instructions or few-shot
+examples. No structural constraints are applied during gen-
+eration, and the model is free to sample from its full vocabu-
+lary. As a result, the generated output depends entirely on the
+model’s instruction-following ability, making this approach a
+direct reflection of the inherent structured generation capabil-
+ity of on-device models.
+Proceedings of the Thirty-Fifth International Joint Conference on Artiﬁcial Intelligence (IJCAI-26)
+2402
+JsonSchema
+BFCL
+JsonSchemaBench
+cheques_sample
+Hermes-func-call
+Math
+Big-Math-RL
+Calc-ape210k
+FOLIO
+LaTeX_OCR
+DSL
+amr-3-parsed
+planetarium
+Code
+openai_humaneval
+text_to_sql
+Science
+smiles-eval
+def mean_absolute_deviation(numbers: List[float]) -> float:
+mean = sum(numbers) / len(numbers)
+return sum(abs(x - mean) for x in numbers) / len(numbers)
+CC(=O)Oc1ccccc1C(=O)O
+If the linear function is $y=2x-
+3$, and it is shifted $3$ units 
+upwards, the new equation of 
+the graph is ______.
+{
+"content": "(a / and\n :op1 (p / proliferate-01)\n :op2 (t / 
+technology)\n :op3 (i / international)\n :op4 (p2 / politics))",
+"role": "assistant"
+}
+JSON SCHEMA
+REGEX
+EBNF
+root ::= graph
+graph: (var / concept 
+[:role child]*)
+graph ::= node
+node ::= "(" var "/" 
+concept role_block* ")"
+role_block ::= ":" 
+role_name child
+child ::= node | literal | var 
+| concept
+regex 
+= r'<final>x = [+-]?(\d+\.?\d*|\.\d+)\s*</final>'
+{
+  "$schema": 
+"https://json-
+schema.org/draft/2020-
+12/schema",
+  "type": "object",
+  "additionalProperties": 
+false,
+  "required": ["name"],
+  "properties": {
+    "name": { "type": 
+"string" }
+  }
+}
+FUNDAMENTAL METRICS
+DECOMPOSITION METRICS
+Syntax 
+Error
+Semantic
+Error CIR
+SFR SBR cSBR
+Guidance
+Figure 2: The overview of StructureBench.
+Constrained Decoding. To evaluate structure-constrained
+generation, StructureBench integrates three representative
+open-source constrained decoding frameworks: Outlines,
+XGrammar, and Guidance. These frameworks differ in in-
+terface design, supported constraint formalisms (e.g., JSON
+Schema, regular expressions, and EBNF/CFG grammars),
+and execution workflows. Because on-device deployment is
+sensitive to latency and memory, we further report an effi-
+ciency check for constrained decoding in the supplementary
+material, showing negligible per-token latency change and
+substantially reduced token-mask cache memory.
+3.4 Benchmark Methodology
+Two-Dimensional Evaluation Formulation. We evaluate
+each output along two orthogonal dimensions: Structural Va-
+lidity, whether it satisfies the executable grammar/schema,
+and Task Correctness, whether a structurally valid output ful-
+fills the task objective. For each sample with input x and do-
+main d, we select the corresponding output type (e.g., JSON,
+SQL, Python), instantiate a matched constraint formalism
+(JSON Schema, regex, or EBNF/CFG), validate grammar-
+based constraints with Lark [Erez, 2016], and apply the same
+domain-specific prompt template. Task-specific validation
+procedures are summarized in Table 3.
+Controlled Comparison Protocol. We standardize model
+configurations, decoding hyperparameters, maximum gen-
+eration length, task instructions, and output specifications
+across prompt-based and constrained-decoding runs. All con-
+strained decoders use the same constraint inputs and genera-
+tion protocol; fallback, retry, and error-recovery mechanisms
+Output Type Task Correctness Checker
+JSON jsonschema
+Python Python interpreter
+PDDL Tarski
+SQL SQLGlot
+AMR Penman
+LaTeX Sympy
+SMILES RDKit
+FOL Prover9 automated prover
+Formula Sympy
+Table 3: Python libraries as parsers for each output type.
+are disabled, and any constraint compilation or decoding fail-
+ure is recorded as a generation failure.
+3.5 Evaluation Metrics
+We consider an evaluation set D = {1, . . . , N } and compare
+two decoding methods: prompt-only p and constrained de-
+coding c. For each sample i ∈ D and method m ∈ {p, c},
+we define binary indicators to characterize failure modes in
+structured generation.
+Fundamental Evaluation Metrics
+Syntax and Semantic Errors. We distinguish two types of
+errors. A syntax error SynErrm(i) ∈ {0, 1} occurs when
+the output violates the target grammar or schema and cannot
+be parsed or validated, corresponding to structural invalidity.
+A semantic error SemErrm(i) ∈ {0, 1} occurs when the
+output is structurally valid but task-incorrect (e.g., function-
+ally or logically wrong). By definition, semantic errors are
+only defined over structurally valid outputs.
+Proceedings of the Thirty-Fifth International Joint Conference on Artiﬁcial Intelligence (IJCAI-26)
+2403
+Constraint-Induced Repetition (CIR). We further identify
+Constraint-Induced Repetition, a degenerate failure mode in
+which constrained decoding suppresses high-probability to-
+kens and forces repetitive selection among low-probability
+but valid tokens. CIR preserves syntactic validity but yields
+meaningless outputs and is recorded separately from syntax
+errors.
+Decomposition Metrics for Constraint Effect
+Structural Fix Rate (SFR). To quantify structural correc-
+tion, we define
+SFR = 1 N
+N∑
+i=1
+1!
+ 
+SynErrp(i) ∧ ¬SynErrc(i)
+)
+. (1)
+measuring the fraction of samples where constrained decod-
+ing repairs syntax errors from prompt-only generation.
+Semantic Bonus Rate (SBR). Overall semantic improve-
+ment is measured by
+SBR = 1 N
+N∑
+i=1
+1! (SemErrp(i) ∧ ¬SemErrc(i)) . (2)
+capturing the total reduction in semantic errors.
+Conditioned Semantic Bonus Rate (cSBR). While SBR re-
+flects global semantic gains, it does not isolate cases where
+semantic improvement is directly attributable to successful
+structural correction. To isolate semantic gains attributable to
+structural correction, we define
+cSBR =
+∑N
+i=1 1
+(SynErrp(i) ∧ ¬SynErrc(i) ∧
+SemErrp(i) ∧ ¬SemErrc(i)
+)
+∑N
+i=1 1
+ 
+SynErrp(i) ∧ ¬SynErrc(i)
+) . (3)
+SR–SE taxonomy. Finally, we define Structural Reliability
+(SR) as the fraction of structurally valid outputs and Seman-
+tic Efficiency (SE) as conditional correctness given validity:
+SR = 1 − SynErr,
+SE = 1 − SemErr − SynErr SR . (4)
+SR captures whether valid structures can be produced, while
+SE measures semantic quality within the valid output space.
+4 Experiment Result and Analysis
+Across tasks, larger models generally improve structural va-
+lidity more consistently than semantic correctness, while con-
+strained decoding provides strong gains mainly when failures
+are dominated by format violations. Importantly, constrained
+decoding is not universally beneficial: on some open-ended,
+high-entropy outputs it can induce degeneration (e.g., repe-
+tition), motivating a deeper, pattern-based analysis. Accord-
+ingly, the remainder of this section decomposes performance
+from three angles: (i) the impact of task patterns (§4.1), (ii)
+the sensitivity to constraint/grammar complexity (§4.2),
+and (iii) failure modes and their practical implications (§4.3).
+Complete experimental results and supporting materials are
+available at https://github.com/Str-Ben/StructureBench/blob/
+main/appendix.md.
+0 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9 10
+0.1
+0.2
+0.3
+0.4
+0.5
+0.6
+0.7
+0.8
+0.9
+1
+Format-limited
+Schema-aligned
+Collapsed
+Meaning-limited
+Cheques
+BFCL
+JSBench
+LaTexOCR
+Text2SQL
+Planetarium(PDDL)
+AMR
+SMILES
+Ape
+Structural Reliability
+Semantic Efficiency
+Qwen3-0.6B / VL-2B
+Qwen3-8B / VL-8B
+Figure 3: SR–SE task taxonomy (prompt-only). Arrows indicate
+the shift under scaling.
+4.1 Impact of Task Patterns
+We first summarize tasks by a lightweight SR–SE taxon-
+omy under the prompt-only baseline, and then connect each
+regime to constrained-decoding signatures using the decom-
+position metrics in §3.5. Figure 3 visualizes this taxonomy
+for four on-device scales (Qwen3 models family) on repre-
+sentative StructureBench tasks, together with four regimes for
+readability.
+Constrained-decoding signatures. We connect the above
+regimes to decomposed indicators in §3.5. In practice, we
+summarize the repair effect using a conditional structural fix
+rate SFRcond = P (Validc | Invalidp), which is easier to com-
+pare across tasks with different baseline SR. We then use
+cSBR to measure whether structural repairs translate into se-
+mantic gains, and CIR to quantify constraint-induced degen-
+eration. Table 4 reports representative signatures.
+Key findings. We summarize the key findings as follows:
+• Schema-aligned tasks benefit most from constrained de-
+coding. For closed, interface-aligned outputs (e.g., tool
+calling and schema-based JSON), constraints reliably fix
+structural errors and often translate them into semantic
+gains (high cSBR, negligible CIR). As shown in Figure 3,
+these tasks already exhibit strong SR and moderate-to-high
+SE under prompt-only generation, making constrained de-
+coding an effective reliability amplifier for on-device de-
+ployment.
+• Meaning-bound tasks remain semantically limited de-
+spite higher validity. For symbolic and compositional
+tasks such as PDDL, SQL, and AMR, constrained decoding
+improves parseability but does not address missing global
+reasoning. As a result, semantic gains remain minimal
+(cSBR ≈ 0), even when structural validity increases.
+• Scaling improves structural reliability, but semantic
+gains are pattern-dependent. Model scaling consistently
+increases SR across tasks, while improvements in SE de-
+pend on task type: schema-aligned tasks benefit from scal-
+ing, whereas meaning-bound tasks show little semantic
+improvement. This explains why constrained decoding
+Proceedings of the Thirty-Fifth International Joint Conference on Artiﬁcial Intelligence (IJCAI-26)
+2404
+Pattern cSFR ↑ cSBR ↑ CIR ↓ Impact of task pattern
+Schema-aligned (JSON, Latex) 94.8% 70.5% 0.05% Structural repairs often convert to semantic gains.
+Meaning-bound (AMR, PDDL, SQL) 16.0% 1.5% 7.2% Validity improves: semantics remains the bottleneck.
+Format-limited (SMILES, Formula) 34.0% 33.3% 1.2% Validity improves; semantic gains require domain knowledge.
+Exception (Python) 0.6% 0.0% 97.6% Hard constraints can induce degeneration and wipe out gains.
+Table 4: Constrained-decoding signatures across task patterns with Qwen3-0.6B + XGrammar. cSFR = P (Validc | Invalidp) (condi-
+tional repair success). cSBR and CIR follow §3.5.
+Loose Constraints Moderate Constraints
+Model Outlines XGrammar Outlines XGrammar
+ACC SV CIR ACC SV CIR ACC SV CIR ACC SV CIR
+Llama-3.2
+1B 0.2 64.8 0.0 0.0 0.2 7.2 0.2 78.0 0.0 0.0 55.4 1.0
+MiniCPM4
+0.5B 0.4 36.4 58.4 0.4 56.0 24.7 0.4 42.2 46.2 0.0 25.8 73.4
+Qwen3
+0.6B 0.8 81.4 7.0 0.2 14.8 21.2 0.6 72.2 11.8 0.0 32.4 1.2
+Qwen3
+8B 0.4 68.2 6.4 0.2 99.2 8.0 0.4 92.0 1.0 0.0 91.0 0.0
+Table 5: Performance on the Planetarium task under different con-
+straint strengths. ACC: accuracy; SV: structural validity.
+is effective in some scenarios but saturates—or even de-
+grades—performance in others.
+• Open-ended code generation is a notable exception. For
+tasks such as Python generation, strict grammars can over-
+constrain decoding and induce repetition (high CIR), elim-
+inating conditioned semantic gains (cSBR ≈ 0). This sug-
+gests that hard constraints should be paired with stronger
+models or replaced by softer or partial constraints.
+Takeaway #1
+Schema-aligned tasks benefit most: constraints fix struc-
+ture and often yield real semantic gains (high cSBR, low
+CIR). Meaning-limited tasks only become parseable, re-
+main semantic mismatch. Python generation may de-
+grade under hard constraints, requiring softer constraints
+or extra supervision.
+4.2 Sensitivity to Grammar Complexity
+Results in Table 4 show that the effectiveness of constrained
+decoding varies widely across scenarios. For JSON-schema
+tasks, it consistently improves both structural validity and
+task accuracy, while on SMILES-Eval it yields only moder-
+ate structural gains with limited semantic improvement. In
+most other scenarios, constrained decoding introduces neg-
+ative side effects. Grammar complexity also reflects task
+complexity within a scenario, motivating an analysis of how
+grammar design drives these divergent outcomes.
+A natural hypothesis is that grammatical complexity corre-
+lates with grammar size, measured by the number of produc-
+tion rules. However, this is not supported empirically. The
+penman grammar for AMR contains fewer than 15 produc-
+tions yet substantially degrades structural validity, whereas
+the SMILES grammar has around 40 productions and im-
+proves it. This indicates that grammar size alone does not
+determine constrained-decoding behavior.
+Instead, structural properties of the grammar are decisive.
+Grammars that improve structural validity, such as those for
+JSON Schema and SMILES, are largely tree-structured and
+avoid recursive rules, preventing repetitive generation. In
+contrast, in complex or data-scarce scenarios, grammars with
+recursion frequently induce looping behavior during con-
+strained decoding, resulting in repeated tokens and structural
+degeneration. These findings suggest that grammar struc-
+ture—rather than grammar size—is the primary factor gov-
+erning the success or failure of constrained decoding.
+4.3 Failure Mode: Constraint-Induced Token
+Repetition
+LLMs exhibit high Content CIR on several tasks in Table 4,
+indicating a pronounced tendency toward repetitive outputs
+under constrained decoding. We analyze this issue by charac-
+terizing the repetition phenomenon, explaining its underlying
+cause, and examining two key influencing factors: grammar
+complexity and model capacity.
+Repetition Phenomenon. Repetition under constrained de-
+coding appears in two forms: sentence-level repetition, where
+similar structural fragments repeat until the token limit is
+reached, and character-level repetition, where the same token
+is emitted consecutively. Since sentence-level repetition also
+occurs under unconstrained decoding, we focus on character-
+level repetition, which is specific to constrained decoding and
+directly captured by Content CIR.
+Underlying Cause: Constraint–Uncertainty Interac-
+tion. Character-level repetition arises from the interaction
+between limited model capability and hard structural con-
+straints. When the model cannot infer the required structure,
+its high-probability tokens are masked, leaving only low-logit
+but syntactically valid options. If the grammar contains recur-
+sion or regex-like patterns, decoding may repeatedly select
+the same token, producing character-level loops (Figure 4).
+Tightening constraints can reduce repetition, but overly strict
+grammars may mask all tokens and stall decoding (§4.2).
+Thus, constrained decoding amplifies model uncertainty into
+a visible degeneration mode rather than creating repetition by
+itself. To validate this mechanism, we inspect a Planetarium
+(PDDL) sample generated by Qwen3-0.6B with constrained
+decoding. After the model emits (: with high confidence
+(0.878), the probabilities of legal continuations drop sharply
+(me: 2.63 × 10−5, tri: 1.97 × 10−5, c: 1.31 × 10−5), after
+which repeated whitespace/tab tokens are selected with low
+probability (≈ 0.003), producing the observed character-level
+loop.
+Impact of Grammar Complexity. To assess the role of
+grammar complexity, we compare constraint templates with
+different tightness on complex tasks. Because fully speci-
+fied grammars are often impractical, relaxed templates (e.g.,
+regex-based identifiers) are commonly used, but we find they
+induce substantial repetition. Strengthening the grammar by
+reducing regex usage significantly lowers CIR and improves
+Proceedings of the Thirty-Fifth International Joint Conference on Artiﬁcial Intelligence (IJCAI-26)
+2405
+Task (Output) Model + Decoder SFR ↑ cSBR ↑ CIR ↓
+HumanEval (Python) MiniCPM4-0.5B + XGrammar 0.3871 0.0 0.9833
+HumanEval (Python) Qwen3-0.6B + XGrammar 0.76 0.0526 0.0526
+AMR (PENMAN) Qwen3-8B + Outlines 0.6154 0.0536 0.372
+AMR (PENMAN) Qwen3-8B + XGrammar 0.5385 0.0 0.002
+Table 6: Representative constraint-induced degeneration. High SFR
+alone is insufficient; strong constraints can still yield repetitive out-
+puts (high CIR) with diminishing semantic gains (low cSBR) despite
+valid syntax.
+structural validity, while task accuracy remains largely un-
+changed (Table 5). Only models that already perform well
+under loose constraints show minor degradation. Overall,
+moving from loose to moderate constraints reduces repeti-
+tion and improves structural reliability, highlighting grammar
+complexity as a key factor governing CIR.
+Impact of Model Capacity. Repetition under constrained
+decoding ultimately stems from limited model capacity,
+which constraints exacerbate. As shown in Table 4, repeti-
+tion is concentrated in code and DSL tasks, where CIR can
+be extremely high. Within the same model family, scale par-
+tially mitigates repetition: for instance, Qwen3-8B exhibits
+much lower CIR than Qwen3-0.6B, suggesting stronger rea-
+soning ability can compensate for missing task-specific train-
+ing. However, scale alone is insufficient. As shown in Ta-
+ble 6, even large models can degenerate under strong con-
+straints, achieving high SFR while collapsing into repetitive
+outputs with near-zero cSBR. Additional scaling results in the
+supplementary material show the same trend beyond the on-
+device range: moving from 8B to 32B/72B substantially in-
+creases SBR while reducing CIR under the same setting.
+Consistency across Model Types. This behavior is not lim-
+ited to text-only LLMs. Vision–Language Models show repe-
+tition patterns consistent with the same task taxonomy in Ta-
+ble 4, indicating that constraint-induced repetition is driven
+by task structure and model capacity rather than modality.
+Takeaway #2
+CIR and repetition stem from limited model capacity and
+are amplified by loose constraints; hence, constrained
+decoding should employ the strictest grammar the model
+can support, using repetition analysis to refine those con-
+straints.
+4.4 Discussion: Best Practices for Constrained
+Decoding
+Our findings suggest that constrained decoding should be
+treated as a reliability layer rather than a universal enhance-
+ment. Its utility depends on the interplay between structural
+necessity and the risk of model degeneration.
+Decision Framework. Deployment should be calibrated
+based on the bottleneck type (structure vs. meaning) and
+grammar risk (complexity). As shown in Table 7, Hard
+Constraints suit structure-limited, low-risk tasks (e.g., acyclic
+JSON). Conversely, meaning-limited tasks or recursive gram-
+mars require Soft Validation or partial grammars to prevent
+Constraint-Induced Regression (CIR).
+Locating the “Sweet Spot”. To optimize complex con-
+0.75 0.53 0.37 0.28 0.10 0.05 …
+a: 1 0 b \t \n …Tokens
+Prob
+Prob.distribution
+Constrained Decoder
+token_list: TOKEN ws token_list | TOKEN
+ws:    /[ \t\n]+/
+TOKEN: /[^\s()]+/
+GRAMMAR CONSTRAINT
+Mask
+0.10 0.05 …
+\t \n …Valid tok
+Prob
+… \t \t \t \t
+Prior repeated output
+Append
+Generate ‘\t’ again
+Apply 
+constraint
+Figure 4: The Mechanism for Character-level Repetition
+Grammar
+Risk
+Structure-Limited
+(Low SR)
+Meaning-Limited
+(Low SE)
+Low
+Acyclic
+low CIR
+Hard Constraints
+Maximize semantic validity;
+high cSBR expected (e.g.,
+JSON).
+Guardrails Only
+Ensure parseability; rely on
+RAG/SFT for correctness.
+High
+Recursive/cyclic
+high CIR
+Sweet-Spot
+Use partial grammars; trade
+strictness for feasibility (§4.4).
+Avoid Hard
+Constraints
+Prefer post-hoc repair; upgrade
+base capability first.
+Table 7: Decision–deployment matrix.
+straints, we propose an incremental constraint-ladder pro-
+cedure: (i) enforce top-level skeletons for feasibility; (ii) im-
+pose depth caps on recursive elements; and (iii) select the
+tightest grammar that maximizes structural validity before se-
+mantic gains (cSBR) plateau.
+Takeaway #3
+Best Practices for Constrained Decoding: Pre-analyze
+tasks via Figure 3 to determine appropriateness; during
+inference, monitor for low-confidence sequences over 10
+steps as triggers to tighten constraints; post-hoc, evaluate
+via SFR, cSBR, and CIR.
+5 Conclusion
+On-device constrained decoding always keeps the output
+structurally correct, but whether it helps meaning depends
+on the task and the model: it excels in schema-bound JSON
+and tool-call scenarios but can degrade reasoning-heavy or
+grammar-rich tasks, highlighting the need for scenario-aware
+adaptation; we further distill practical insights into how to
+select and tune constrained decoding strategies for resource-
+constrained devices.
+Proceedings of the Thirty-Fifth International Joint Conference on Artiﬁcial Intelligence (IJCAI-26)
+2406
+Acknowledgments
+This work was supported by the National Natural Sci-
+ence Foundation of China (Nos. 62525601, 62476018),
+and the Postdoctoral Fellowship Program of CPSF (No.
+BX20250487).
+Contribution Statement
+Xiaokun Xiong and Zhengjie Xu contributed equally to this
+work.
+References
+[Abdin et al., 2024] Marah Abdin, Jyoti Aneja, Hany
+Awadalla, Ahmed Awadallah, et al. Phi-3 technical report:
+A highly capable language model locally on your phone,
+2024.
+[Ascend-Tribe, 2025] Ascend-Tribe. Openpangu-
+embedded-1b model. https://ai.gitcode.com/ascend-tribe/
+openpangu-embedded-1b-model, 2025. GitCode reposi-
+tory, accessed 2026-01-20.
+[Banarescu et al., 2013] Laura Banarescu, Claire Bonial,
+Shu Cai, Madalina Georgescu, Kira Griffitt, et al. Abstract
+meaning representation for sembanking. In Proceedings
+of the 7th Linguistic Annotation Workshop and Interop-
+erability with Discourse, pages 178–186, Sofia, Bulgaria,
+August 2013. Association for Computational Linguistics.
+[Cai et al., 2023] Tianle Cai, Xuezhi Wang, Tengyu Ma,
+Xinyun Chen, and Denny Zhou. Large language models
+as tool makers. arXiv preprint arXiv:2305.17126, 2023.
+[Chen et al., 2021] Mark Chen, Jerry Tworek, Heewoo Jun,
+Qiming Yuan, et al. Evaluating large language models
+trained on code, 2021.
+[Chen et al., 2025a] Hanting Chen, Yasheng Wang, Kai Han,
+Dong Li, Lin Li, Zhenni Bi, Jinpeng Li, Haoyu Wang,
+Fei Mi, Mingjian Zhu, Bin Wang, Kaikai Song, Yifei Fu,
+Xu He, Yu Luo, Chong Zhu, Quan He, Xueyu Wu, Wei
+He, Hailin Hu, Yehui Tang, Dacheng Tao, Xinghao Chen,
+Yunhe Wang, et al. Pangu embedded: An efficient dual-
+system llm reasoner with metacognition, 2025.
+[Chen et al., 2025b] Junyi Chen, Shihao Bai, Zaijun Wang,
+Siyu Wu, Chuheng Du, Hailong Yang, Ruihao Gong,
+Shengzhong Liu, Fan Wu, and Guihai Chen. Pre3: En-
+abling deterministic pushdown automata for faster struc-
+tured LLM generation. In Wanxiang Che, Joyce Nabende,
+Ekaterina Shutova, and Mohammad Taher Pilehvar, edi-
+tors, Proceedings of the 63rd Annual Meeting of the As-
+sociation for Computational Linguistics (Volume 1: Long
+Papers), pages 11253–11267, Vienna, Austria, July 2025.
+Association for Computational Linguistics.
+[Chen et al., 2025c] Junyi Chen, Chuheng Du, Renyuan Liu,
+Shuochao Yao, Dingtian Yan, Jiang Liao, Shengzhong Liu,
+Fan Wu, and Guihai Chen. Tokenflow: Responsive llm
+text streaming serving under request burst via preemptive
+scheduling. arXiv preprint arXiv:2510.02758, 2025.
+[Dong et al., 2024] Yixin Dong, Charlie F Ruan, Yaxing Cai,
+Ruihang Lai, Ziyi Xu, Yilong Zhao, and Tianqi Chen.
+Xgrammar: Flexible and efficient structured generation
+engine for large language models. Proceedings of Machine
+Learning and Systems 7, 2024.
+[Erez, 2016] Shinan Erez. Lark: A parsing toolkit for
+python. https://github.com/lark-parser/lark, 2016. GitHub
+repository, accessed 2026-01-20.
+[Geng et al., 2025] Saibo Geng, Hudson Cooper, Michał
+Moskal, Samuel Jenkins, Julian Berman, Nathan Ranchin,
+Robert West, Eric Horvitz, and Harsha Nori. Json-
+schemabench: A rigorous benchmark of structured outputs
+for language models. arXiv preprint arXiv:2501.10868,
+2025.
+[Guidance AI, 2023] Guidance AI. Guidance: A lan-
+guage model programming framework. https://github.
+com/guidance-ai/guidance, 2023. Accessed: 2024-12-18.
+[Hu et al., 2019] J. Edward Hu, Huda Khayrallah, Ryan
+Culkin, Patrick Xia, Tongfei Chen, Matt Post, and Ben-
+jamin Van Durme. Improved lexically constrained de-
+coding for translation and monolingual rewriting. In Jill
+Burstein, Christy Doran, and Thamar Solorio, editors, Pro-
+ceedings of the 2019 Conference of the North American
+Chapter of the Association for Computational Linguis-
+tics: Human Language Technologies, Volume 1 (Long and
+Short Papers), pages 839–850, Minneapolis, Minnesota,
+June 2019. Association for Computational Linguistics.
+[interstellarninja and Teknium, 2025] interstellarninja
+and Teknium. Hermes function calling dataset
+v1. https://huggingface.co/NousResearch/
+hermes-function-calling-v1, 2025.
+[Kadlˇc´ık et al., 2023] Marek Kadlˇc´ık, Michal ˇStef´anik,
+Ondˇrej Sotol´aˇr, and Vlastimil Martinek. Calc-x and
+calcformers: Empowering arithmetical chain-of-thought
+through interaction with symbolic systems. In Proceedings
+of the The 2023 Conference on Empirical Methods in Nat-
+ural Language Processing: Main track, Singapore, Singa-
+pore, December 2023. Association for Computational Lin-
+guistics.
+[Li et al., 2024] Zekun Li, Zhiyu Zoey Chen, Mike Ross,
+Patrick Huber, Seungwhan Moon, Zhaojiang Lin,
+Xin Luna Dong, Adithya Sagar, Xifeng Yan, and Paul A
+Crook. Large language models as zero-shot dialogue
+state tracker through function calling. arXiv preprint
+arXiv:2402.10466, 2024.
+[linxy, 2018] linxy. Latex ocr (hugging face dataset). https:
+//huggingface.co/datasets/linxy/LaTeX OCR, 2018. Hug-
+ging Face Datasets, accessed 2026-01-20.
+[Meyer et al., 2024] Yev Meyer, Marjan Emadi, Dhruv
+Nathawani, Lipika Ramaswamy, Kendrick Boyd, Maarten
+Van Segbroeck, Matthew Grossman, Piotr Mlocek, and
+Drew Newberry. Synthetic-Text-To-SQL: A synthetic
+dataset for training language models to generate sql
+queries from natural language prompts, April 2024.
+[Patil et al., 2025] Shishir G. Patil, Huanzhi Mao, Charlie
+Cheng-Jie Ji, Fanjia Yan, Vishnu Suresh, Ion Stoica, and
+Proceedings of the Thirty-Fifth International Joint Conference on Artiﬁcial Intelligence (IJCAI-26)
+2407
+Joseph E. Gonzalez. The berkeley function calling leader-
+board (bfcl): From tool use to agentic evaluation of large
+language models. In Forty-second International Confer-
+ence on Machine Learning, 2025.
+[Roy et al., 2023] Subhro Roy, Samuel Thomson, Tongfei
+Chen, Richard Shin, Adam Pauls, Jason Eisner, and Ben-
+jamin Van Durme. Benchclamp: A benchmark for eval-
+uating language models on syntactic and semantic pars-
+ing. Advances in Neural Information Processing Systems,
+36:49814–49829, 2023.
+[Scholak et al., 2021] Torsten Scholak, Nathan Schucher,
+and Dzmitry Bahdanau. Picard: Parsing incrementally for
+constrained auto-regressive decoding from language mod-
+els. arXiv preprint arXiv:2109.05093, 2021.
+[Singh, 2023] Shivalika Singh. Cheques sample data
+(hugging face dataset). https://huggingface.co/datasets/
+shivalikasingh/cheques sample data, 2023.
+[Tang et al., 2024] Xiangru Tang, Yiming Zong, Jason
+Phang, Yilun Zhao, Wangchunshu Zhou, Arman Cohan,
+and Mark Gerstein. Struc-bench: Are large language mod-
+els good at generating complex structured tabular data? In
+Kevin Duh, Helena Gomez, and Steven Bethard, editors,
+Proceedings of the 2024 Conference of the North Amer-
+ican Chapter of the Association for Computational Lin-
+guistics: Human Language Technologies (Volume 2: Short
+Papers), pages 12–34, Mexico City, Mexico, June 2024.
+Association for Computational Linguistics.
+[Team, 2025a] Gemma Team. Gemma 3 technical report,
+2025.
+[Team, 2025b] MiniCPM Team. Minicpm4: Ultra-efficient
+llms on end devices, 2025.
+[Tow et al., 2024] Jonathan Tow, Marco Bellagente, Dakota
+Mahan, and Carlos Riquelme. Stablelm 3b 4e1t, 2024.
+[Wang et al., 2025] Shuaiqi Wang, Vikas Raunak, Arturs
+Backurs, Victor Reis, Pei Zhou, Sihao Chen, Longqi Yang,
+Zinan Lin, Sergey Yekhanin, and Giulia Fanti. Struct-
+bench: A benchmark for differentially private structured
+text generation, 2025.
+[Weininger, 1988] David Weininger. Smiles, a chemical lan-
+guage and information system. 1. introduction to method-
+ology and encoding rules. Journal of Chemical Informa-
+tion and Computer Sciences, 28(1):31–36, 1988.
+[Willard and Louf, 2023] Brandon T Willard and R´emi
+Louf. Efficient guided generation for large language mod-
+els. arXiv preprint arXiv:2307.09702, 2023.
+[Yang et al., 2025] An Yang, Anfeng Li, Baosong Yang, Be-
+ichen Zhang, et al. Qwen3 technical report, 2025.
+[Zhang et al., 2024] Peiyuan Zhang, Guangtao Zeng, Tian-
+duo Wang, and Wei Lu. Tinyllama: An open-source small
+language model, 2024.
+[Zhuo et al., 2024] Terry Yue Zhuo, Minh Chien Vu, Jenny
+Chim, Han Hu, Wenhao Yu, Ratnadira Widyasari, Imam
+Nur Bani Yusuf, Haolan Zhan, Junda He, Indraneil Paul,
+et al. Bigcodebench: Benchmarking code generation with
+diverse function calls and complex instructions. arXiv
+preprint arXiv:2406.15877, 2024.
+[Zuo et al., 2024] Max Zuo, Francisco Piedrahita Velez, Xi-
+aochen Li, Michael L. Littman, and Stephen H. Bach.
+Planetarium: A rigorous benchmark for translating text to
+structured planning languages, 2024.
+Proceedings of the Thirty-Fifth International Joint Conference on Artiﬁcial Intelligence (IJCAI-26)
+2408

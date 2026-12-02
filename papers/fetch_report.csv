@@ -1,0 +1,8 @@
+key,status,bytes,note
+structurebench,FULLTEXT_DOWNLOADED,1389630,
+extractbench,FULLTEXT_DOWNLOADED,839376,
+docs_1114,FULLTEXT_DOWNLOADED,215704,
+validity_fidelity_gap,FULLTEXT_DOWNLOADED,671057,
+crc_certify_llm,FULLTEXT_DOWNLOADED,646661,
+conformal_risk_control,FULLTEXT_DOWNLOADED,1623636,
+learn_then_test,FULLTEXT_DOWNLOADED,2934353,

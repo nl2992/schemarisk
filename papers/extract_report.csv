@@ -1,0 +1,8 @@
+key,pages,chars,title_word_hit,verdict
+conformal_risk_control,19,48670,1.0,TITLE_MATCH
+crc_certify_llm,32,110152,1.0,TITLE_MATCH
+docs_1114,13,54674,1.0,TITLE_MATCH
+extractbench,11,54012,1.0,TITLE_MATCH
+learn_then_test,35,94414,1.0,TITLE_MATCH
+structurebench,9,44283,1.0,TITLE_MATCH
+validity_fidelity_gap,15,56145,1.0,TITLE_MATCH
